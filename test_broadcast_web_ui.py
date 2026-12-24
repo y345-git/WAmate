@@ -336,6 +336,141 @@ def test_all():
     assert any("financial report" in c["text"].lower() for c in sem_candidates)
     print("   [OK] Semantic candidates successfully retrieved with conceptual query tokenization.")
 
+    # 10. Test Search-Safe Media Compression & Deduplicated Path Updates
+    print("\n10. Testing Search-Safe Media Compression (images + DB sync + search integrity)...")
+    from bot.media_compressor import MediaCompressionManager, compress_image_file, is_pillow_available, is_ffmpeg_available, compress_video_file
+    comp_dir = Path("./data/test_compress_downloads")
+    if comp_dir.exists():
+        import shutil
+        shutil.rmtree(comp_dir)
+    comp_dir.mkdir(parents=True, exist_ok=True)
+
+    if is_pillow_available():
+        import os
+        from PIL import Image
+        # Create a realistic high-res noisy PNG photo (>2 MB) so compression ratio is genuinely tested
+        img = Image.frombytes("RGB", (2000, 1500), os.urandom(2000 * 1500 * 3))
+        raw_img_path = comp_dir / "IMG_RECEIPT_1_receipt.png"
+        img.save(raw_img_path, format="PNG")
+        orig_sz = raw_img_path.stat().st_size
+
+        # Insert TWO deduplicated messages referencing the exact same file + OCR cache
+        db.insert_message(
+            msg_id="IMG_RECEIPT_1",
+            chat_jid="919000000001@s.whatsapp.net",
+            chat_name="Alice VIP",
+            sender_jid="919000000001@s.whatsapp.net",
+            sender_name="Alice",
+            text="Quarterly receipt invoice total 4500",
+            timestamp=now_ts - 120,
+            is_from_me=False,
+            media_type="image",
+            media_filename="receipt_invoice_q4.png",
+            media_mimetype="image/png",
+            media_size=orig_sz,
+        )
+        db.update_message_local_path("IMG_RECEIPT_1", str(raw_img_path), media_hash="HASH_RCPT_1")
+        db.save_ocr_cache("IMG_RECEIPT_1", "INVOICE #9981 TOTAL INR 4500 GST PAID", mimetype="image/png")
+
+        db.insert_message(
+            msg_id="IMG_RECEIPT_2",
+            chat_jid="919000000002@s.whatsapp.net",
+            chat_name="Bob Client",
+            sender_jid="919000000002@s.whatsapp.net",
+            sender_name="Bob",
+            text="Forwarded copy of receipt",
+            timestamp=now_ts - 60,
+            is_from_me=False,
+            media_type="image",
+            media_filename="receipt_copy.png",
+            media_mimetype="image/png",
+            media_size=orig_sz,
+        )
+        db.update_message_local_path("IMG_RECEIPT_2", str(raw_img_path), media_hash="HASH_RCPT_1")
+
+        # Run batch compression manager
+        mgr = MediaCompressionManager(db, downloads_dir=comp_dir)
+        sync_res = mgr.run_sync(scope="images")
+        assert sync_res["compressed"] == 1, f"Expected 1 distinct image compressed, got {sync_res}"
+        assert sync_res["saved_bytes"] > 0, "Expected positive space savings"
+
+        # Verify BOTH deduplicated rows now point to the smaller compressed JPEG
+        r1 = db.get_message_raw("IMG_RECEIPT_1")
+        r2 = db.get_message_raw("IMG_RECEIPT_2")
+        assert r1["local_path"] == r2["local_path"], "Deduped rows must stay linked to the same compressed file"
+        assert r1["local_path"].endswith(".jpg"), f"Expected JPEG output, got {r1['local_path']}"
+        assert Path(r1["local_path"]).is_file(), "Compressed file must exist on disk"
+        assert not raw_img_path.exists(), "Original uncompressed file should be cleaned up after replacement"
+        assert r1["filename"] == "receipt_invoice_q4.png", "Original media_filename MUST stay untouched for search!"
+        assert r1["mimetype"] == "image/jpeg"
+        assert r1["size"] < orig_sz
+
+        # Verify FTS5 & OCR search still find the image cleanly
+        fts_hits = db.search_messages_web(query="receipt invoice 4500")
+        assert any(h["id"] == "IMG_RECEIPT_1" for h in fts_hits), "FTS5 caption search must still work"
+        ocr_hits = db.search_messages_web(query="9981 GST")
+        assert any(h["id"] == "IMG_RECEIPT_1" for h in ocr_hits), "OCR search must still work after compression"
+        print(f"   [OK] Image compressed {orig_sz/1024:.1f} KB -> {r1['size']/1024:.1f} KB; dedup, filename & FTS5/OCR search intact.")
+
+        # Test alpha transparency preservation (RGBA PNG -> WebP)
+        alpha_im = Image.new("RGBA", (1200, 1200), (20, 120, 200, 128))
+        alpha_path = comp_dir / "IMG_ALPHA_logo.png"
+        # Draw textured lines so file exceeds min_kb easily
+        apx = alpha_im.load()
+        for x in range(0, 1200, 3):
+            for y in range(0, 1200, 3):
+                apx[x, y] = ((x * 5) % 256, (y * 7) % 256, (x + y) % 256, 180 if (x + y) % 2 == 0 else 40)
+        alpha_im.save(alpha_path, format="PNG")
+        alpha_res = compress_image_file(alpha_path, min_kb=10)
+        if alpha_res["compressed"]:
+            assert alpha_res["new_path"].endswith(".webp"), "Transparent PNG should preserve alpha via WebP"
+            print("   [OK] Transparent RGBA image preserved alpha via WebP.")
+    else:
+        print("   [SKIP] Pillow not installed.")
+
+    # Clean up temp compression directory
+    import shutil
+    shutil.rmtree(comp_dir, ignore_errors=True)
+
+    # 11. Test WhatsApp Connection Status & Auto-Relogin State Tracking
+    print("\n11. Testing WhatsApp connection status & QR/logout state tracking...")
+    qr_uri = bot._make_qr_svg_data_uri("2@mock-qr-payload-test-123456")
+    assert qr_uri.startswith("data:image/svg+xml;base64,"), "QR SVG data URI must be inline base64 SVG"
+
+    bot._set_connection_state(status="connected", is_logged_in=True, is_connected=True, phone_number="919876543210", push_name="Tester")
+    st_conn = bot.get_connection_status()
+    assert st_conn["status"] == "connected" and st_conn["is_connected"] is True
+
+    # Simulate LoggedOutEv
+    class FakeLoggedOutEv:
+        Reason = 2  # LOGGED_OUT
+    reason_txt = bot._format_logout_reason(FakeLoggedOutEv())
+    assert "logged out" in reason_txt.lower(), f"Unexpected logout reason text: {reason_txt}"
+    bot._set_connection_state(status="logged_out", is_logged_in=False, is_connected=False, logged_out_reason=reason_txt, logout_event_seq=1)
+    st_out = bot.get_connection_status()
+    assert st_out["status"] == "logged_out" and st_out["is_logged_in"] is False and st_out["logout_event_seq"] == 1
+
+    bot._set_connection_state(status="qr_required", qr_data="2@qr", qr_svg_data_uri=qr_uri, is_logged_in=False, is_connected=False)
+    st_qr = bot.get_connection_status()
+    assert st_qr["status"] == "qr_required" and st_qr["has_qr"] is True
+
+    # Test live Web UI HTTP endpoints (/api/wa/status & /api/media/compress/status)
+    import urllib.request
+    ui = WebUIServer(db=db, host="127.0.0.1", port=0, bot_client=bot, downloads_dir=comp_dir)
+    assert ui.start() is True
+    try:
+        actual_port = ui._server.server_address[1]
+        with urllib.request.urlopen(f"http://127.0.0.1:{actual_port}/api/wa/status", timeout=5) as resp:
+            wa_payload = json.loads(resp.read().decode("utf-8"))
+            assert wa_payload["status"] == "qr_required"
+            assert wa_payload["qr_svg_data_uri"].startswith("data:image/svg+xml;base64,")
+        with urllib.request.urlopen(f"http://127.0.0.1:{actual_port}/api/media/compress/status", timeout=5) as resp:
+            cmp_payload = json.loads(resp.read().decode("utf-8"))
+            assert "capabilities" in cmp_payload and "pending_counts" in cmp_payload
+    finally:
+        ui.stop()
+    print("   [OK] Connection status, logout reason decoding, QR SVG & live Web UI endpoints verified.")
+
     # Clean up test database
     if db_path.exists():
         db_path.unlink()

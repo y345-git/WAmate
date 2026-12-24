@@ -7,6 +7,7 @@ from pathlib import Path
 from bot.config import Config
 from bot.database import DatabaseManager
 from bot.gemini_agent import GeminiAgent
+from bot.media_compressor import MediaCompressionManager, get_compression_capabilities
 from bot.web_ui import WebUIServer
 from bot.whatsapp_client import WhatsAppBot
 
@@ -162,6 +163,17 @@ def main():
         help="Remove redundant raw message BLOBs and VACUUM database to reclaim disk space",
     )
     parser.add_argument(
+        "--compress-media",
+        action="store_true",
+        help="Compress existing stored images and videos to reclaim disk space without affecting search or OCR",
+    )
+    parser.add_argument(
+        "--compress-scope",
+        choices=["all", "images", "videos"],
+        default="all",
+        help="Scope for --compress-media (default: all)",
+    )
+    parser.add_argument(
         "--web-only",
         action="store_true",
         help="Launch only the local Web Search & Media Browser UI without connecting WhatsApp",
@@ -179,6 +191,36 @@ def main():
         print(f" • Size Before:   {res['before_mb']} MB")
         print(f" • Size After:    {res['after_mb']} MB")
         print(f" • Space Saved:   {res['saved_mb']} MB")
+        print("=" * 60 + "\n")
+        sys.exit(0)
+
+    if args.compress_media:
+        db = DatabaseManager(Config.MESSAGES_DB_PATH)
+        caps = get_compression_capabilities()
+        print("\n" + "=" * 60)
+        print("   WAmate - Search-Safe Media Compression")
+        print("=" * 60)
+        print(f" • Scope:         {args.compress_scope}")
+        print(f" • Pillow (img):  {'Ready' if caps['pillow_available'] else 'Missing (pip install Pillow)'}")
+        print(f" • ffmpeg (vid):  {'Ready' if caps['ffmpeg_available'] else 'Missing (sudo apt install -y ffmpeg)'}")
+        print("-" * 60)
+        mgr = MediaCompressionManager(db, downloads_dir=Config.DOWNLOADS_DIR)
+
+        def _cli_prog(snap, res, fname):
+            if res.get("compressed"):
+                old_kb = (res.get("old_size") or 0) / 1024
+                new_kb = (res.get("new_size") or 0) / 1024
+                pct = ((old_kb - new_kb) / max(0.1, old_kb)) * 100
+                print(f" [{snap['processed']}/{snap['total']}] Compressed {fname}: {old_kb:.0f} KB -> {new_kb:.0f} KB (-{pct:.1f}%)")
+
+        final = mgr.run_sync(scope=args.compress_scope, progress_cb=_cli_prog)
+        db.close_all()
+        print("-" * 60)
+        print(f" • Processed:     {final['processed']:,} / {final['total']:,}")
+        print(f" • Compressed:    {final['compressed']:,}")
+        print(f" • Skipped:       {final['skipped']:,}")
+        print(f" • Failed:        {final['failed']:,}")
+        print(f" • Space Saved:   {final['saved_mb']:.2f} MB")
         print("=" * 60 + "\n")
         sys.exit(0)
 
@@ -203,6 +245,7 @@ def main():
         print(f" • Contacts & Groups:    {stats['total_contacts']:,} ({stats['total_groups']} groups)")
         print(f" • History Date Range:   {stats['oldest_date']} -> {stats['newest_date']}")
         print(f" • Stored Media Files:   {stats.get('total_stored_media', 0)} ({stored_mb} MB on disk{dedup_note})")
+        print(f" • Media Compression:    {'Enabled' if Config.ENABLE_MEDIA_COMPRESSION else 'Disabled'} ({stats.get('total_compressed_media', 0)} compressed)")
         print(f" • Media Storage Worker: {'Enabled (lookback: ' + str(Config.MEDIA_STORAGE_LOOKBACK_DAYS) + ' days)' if Config.ENABLE_MEDIA_STORAGE else 'Disabled'}")
         print(f" • AI Vision & Voice OCR: On-Demand ⚡ ({stats['total_ocr_cached']} cached)")
         print(f" • Local CPU OCR:        {Config.describe_local_ocr(stats.get('total_local_ocr', 0), concise=True)}")

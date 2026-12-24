@@ -54,6 +54,19 @@ class Config:
     MEDIA_STORAGE_DELAY_SECONDS: float = float(os.getenv("MEDIA_STORAGE_DELAY_SECONDS", "1.5"))
     STATUS_MEDIA_RETENTION_DAYS: int = int(os.getenv("STATUS_MEDIA_RETENTION_DAYS", "0"))  # 0 = keep forever
 
+    # Media Compression Layer (Search-Safe: OCR runs on crisp original before compressing;
+    # filenames, captions, and FTS5 index remain untouched; keeps original if compressed isn't smaller)
+    ENABLE_MEDIA_COMPRESSION: bool = os.getenv("ENABLE_MEDIA_COMPRESSION", "true").lower() in ("true", "1", "yes")
+    MEDIA_COMPRESS_IMAGE_MAX_DIM: int = int(os.getenv("MEDIA_COMPRESS_IMAGE_MAX_DIM", "1600"))
+    MEDIA_COMPRESS_IMAGE_QUALITY: int = int(os.getenv("MEDIA_COMPRESS_IMAGE_QUALITY", "78"))
+    MEDIA_COMPRESS_IMAGE_FORMAT: str = os.getenv("MEDIA_COMPRESS_IMAGE_FORMAT", "jpeg").strip().lower()
+    MEDIA_COMPRESS_IMAGE_MIN_KB: int = int(os.getenv("MEDIA_COMPRESS_IMAGE_MIN_KB", "100"))
+    MEDIA_COMPRESS_VIDEO_MAX_DIM: int = int(os.getenv("MEDIA_COMPRESS_VIDEO_MAX_DIM", "1280"))
+    MEDIA_COMPRESS_VIDEO_CRF: int = int(os.getenv("MEDIA_COMPRESS_VIDEO_CRF", "28"))
+    MEDIA_COMPRESS_VIDEO_PRESET: str = os.getenv("MEDIA_COMPRESS_VIDEO_PRESET", "veryfast").strip().lower()
+    MEDIA_COMPRESS_VIDEO_AUDIO_BITRATE: str = os.getenv("MEDIA_COMPRESS_VIDEO_AUDIO_BITRATE", "64k").strip()
+    MEDIA_COMPRESS_VIDEO_MIN_KB: int = int(os.getenv("MEDIA_COMPRESS_VIDEO_MIN_KB", "500"))
+
     # Local CPU Background Indexing (0 Gemini API calls)
     # - ENABLE_LOCAL_OCR: uses system 'tesseract' CLI on stored images
     # - ENABLE_LOCAL_DOC_INDEX: uses pure-Python extractors on stored PDFs, Excel, Word, PowerPoint, CSV, and text files

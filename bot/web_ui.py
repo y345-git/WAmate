@@ -20,6 +20,7 @@ from typing import Any
 
 from .config import Config
 from .database import DatabaseManager, parse_date_to_timestamp
+from .media_compressor import MediaCompressionManager
 from .utils import extract_document_text
 
 logger = logging.getLogger(__name__)
@@ -2959,6 +2960,166 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
   .bcast-float-icon-btn:hover {
     background: rgba(255, 255, 255, 0.08);
   }
+
+  /* WhatsApp Live Connection Status Pill & Alert Banner */
+  .wa-status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 4px 11px;
+    border-radius: 999px;
+    font-size: 0.74rem;
+    font-weight: 700;
+    cursor: pointer;
+    border: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--text-soft);
+    transition: all 0.16s ease;
+    white-space: nowrap;
+  }
+  .wa-status-pill:hover {
+    filter: brightness(1.12);
+    transform: translateY(-1px);
+  }
+  .wa-status-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: #7f929f;
+  }
+  .wa-status-pill.connected {
+    background: rgba(0, 200, 150, 0.13);
+    border-color: rgba(0, 200, 150, 0.4);
+    color: #16e0ad;
+  }
+  .wa-status-pill.connected .wa-status-dot {
+    background: #00c896;
+    box-shadow: 0 0 8px rgba(0, 200, 150, 0.8);
+  }
+  .wa-status-pill.connecting,
+  .wa-status-pill.disconnected {
+    background: rgba(245, 158, 11, 0.14);
+    border-color: rgba(245, 158, 11, 0.4);
+    color: #fbbf24;
+  }
+  .wa-status-pill.connecting .wa-status-dot,
+  .wa-status-pill.disconnected .wa-status-dot {
+    background: #f59e0b;
+    box-shadow: 0 0 8px rgba(245, 158, 11, 0.7);
+    animation: waPulse 1.4s ease-in-out infinite;
+  }
+  .wa-status-pill.logged_out,
+  .wa-status-pill.qr_required {
+    background: rgba(244, 91, 105, 0.16);
+    border-color: rgba(244, 91, 105, 0.5);
+    color: #ff8d97;
+  }
+  .wa-status-pill.logged_out .wa-status-dot,
+  .wa-status-pill.qr_required .wa-status-dot {
+    background: #f45b69;
+    box-shadow: 0 0 9px rgba(244, 91, 105, 0.85);
+    animation: waPulse 1.1s ease-in-out infinite;
+  }
+  @keyframes waPulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.45; transform: scale(0.85); }
+  }
+  .wa-alert-banner {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    background: linear-gradient(90deg, rgba(244, 91, 105, 0.16), rgba(245, 158, 11, 0.10));
+    border-bottom: 1px solid rgba(244, 91, 105, 0.42);
+    padding: 9px 20px;
+    font-size: 0.82rem;
+    color: #ffd6da;
+    z-index: 9;
+  }
+  .wa-alert-banner.visible { display: flex; }
+  .wa-alert-banner-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+  .wa-qr-card {
+    background: #ffffff;
+    border-radius: 14px;
+    padding: 14px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin: 6px auto;
+    width: fit-content;
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+  }
+  .wa-qr-card img {
+    width: 224px;
+    height: 224px;
+    display: block;
+    image-rendering: pixelated;
+  }
+  .wa-pairing-code-box {
+    background: #091219;
+    border: 1px solid rgba(0, 200, 150, 0.4);
+    border-radius: 12px;
+    padding: 14px 18px;
+    text-align: center;
+    font-size: 1.55rem;
+    font-weight: 800;
+    letter-spacing: 0.22em;
+    color: var(--accent-bright);
+    margin: 6px 0;
+  }
+  .wa-status-hero {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    background: #091219;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px 14px;
+  }
+  .wa-status-hero.ok { border-color: rgba(0, 200, 150, 0.42); background: rgba(0, 200, 150, 0.08); }
+  .wa-status-hero.err { border-color: rgba(244, 91, 105, 0.45); background: rgba(244, 91, 105, 0.08); }
+  .wa-status-hero.warn { border-color: rgba(245, 158, 11, 0.42); background: rgba(245, 158, 11, 0.08); }
+
+  /* Media Compression Modal */
+  .compress-cap-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .compress-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+    gap: 8px;
+  }
+  .compress-kpi {
+    background: #091219;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .compress-kpi .lbl {
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.45px;
+    color: var(--muted);
+    font-weight: 700;
+  }
+  .compress-kpi .val {
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--text);
+  }
+  .compress-kpi .val.good { color: #00c896; }
 </style>
 </head>
 <body>
@@ -2976,6 +3137,10 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
     </div>
   </div>
   <div class="header-right">
+    <button id="waStatusPill" type="button" class="wa-status-pill" onclick="openWaReloginModal()" title="View WhatsApp session status or relogin">
+      <span class="wa-status-dot"></span>
+      <span id="waStatusPillText">Checking WA...</span>
+    </button>
     <div id="statsStrip" class="stats-strip"><span class="stat-pill">Loading stats...</span></div>
     <button type="button" class="ghost-btn-sm" style="display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;" onclick="triggerMorningDigest()" title="Generate &amp; send 24-hr executive digest to WhatsApp self-chat">
       <svg class="ico-xs" style="color:#f59e0b;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
@@ -3008,6 +3173,16 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
   </button>
   __AI_TAB_BTN__
 </nav>
+
+<div id="waLogoutBanner" class="wa-alert-banner" role="alert">
+  <div class="wa-alert-banner-left">
+    <span class="wa-status-dot" style="background:#f45b69;box-shadow:0 0 8px #f45b69;"></span>
+    <span id="waLogoutBannerText"><strong>WhatsApp Session Logged Out.</strong> Relogin to resume syncing, broadcasts, and AI replies.</span>
+  </div>
+  <div style="display:flex;align-items:center;gap:8px;">
+    <button type="button" class="primary-btn-sm" onclick="openWaReloginModal()">Relogin Now</button>
+  </div>
+</div>
 
 <main>
   <datalist id="chatSuggestList"></datalist>
@@ -3134,6 +3309,10 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
       </div>
       <button id="mediaSearchBtn" class="primary-btn">Apply</button>
       <button id="mediaClearBtn" class="ghost-btn" title="Reset Media Filters">Clear</button>
+      <button id="mediaCompressBtn" type="button" class="ghost-btn" style="color:var(--accent);border:1px solid rgba(0,200,150,0.34);" onclick="openMediaCompressModal()" title="Compress stored images &amp; videos to free disk space without affecting search or OCR">
+        <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+        <span>Compress Media</span>
+      </button>
     </div>
     <div id="mediaSummary" class="toolbar-summary"></div>
     <div id="mediaGrid" class="media-grid"></div>
@@ -3769,6 +3948,109 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
     <button class="ghost-btn" onclick="document.getElementById('previewDialog').close()">Close</button>
   </div>
   <div id="modalBody" class="modal-body"></div>
+</dialog>
+
+<!-- WhatsApp Session & Auto-Relogin Modal -->
+<dialog id="waReloginModal" class="bcast-modal" style="max-width:480px;">
+  <div class="modal-hdr">
+    <div style="display:flex;align-items:center;gap:9px;">
+      <span id="waModalDot" class="wa-status-dot"></span>
+      <strong id="waReloginModalTitle">WhatsApp Session Status</strong>
+    </div>
+    <button type="button" class="ghost-btn" onclick="closeWaReloginModal()">✕</button>
+  </div>
+  <div class="modal-body bcast-modal-body">
+    <div id="waModalHero" class="wa-status-hero">
+      <div style="flex:1;min-width:0;">
+        <div id="waModalStatusHeading" style="font-weight:700;font-size:14px;">Checking connection...</div>
+        <div id="waModalStatusSub" style="font-size:12px;color:var(--muted);margin-top:3px;word-break:break-word;">Please wait while WAmate verifies your WhatsApp session.</div>
+      </div>
+    </div>
+
+    <div id="waModalQrSection" style="display:none;text-align:center;">
+      <div style="font-size:12px;color:var(--text-soft);margin-bottom:6px;">
+        Open <strong>WhatsApp</strong> &rarr; <strong>Linked Devices</strong> &rarr; <strong>Link a Device</strong> and scan:
+      </div>
+      <div class="wa-qr-card">
+        <img id="waModalQrImg" alt="WhatsApp Pairing QR Code" />
+      </div>
+      <div id="waModalQrMeta" style="font-size:11px;color:var(--muted);margin-top:6px;">QR refreshes automatically when expired.</div>
+    </div>
+
+    <div id="waModalPairCodeSection" style="display:none;">
+      <div style="font-size:12px;color:var(--text-soft);text-align:center;">
+        Enter this pairing code in <strong>WhatsApp &rarr; Linked Devices &rarr; Link with phone number</strong>:
+      </div>
+      <div id="waModalPairCode" class="wa-pairing-code-box">----</div>
+    </div>
+
+    <div id="waModalReloginControls" style="display:flex;flex-direction:column;gap:10px;border-top:1px solid rgba(255,255,255,0.06);padding-top:12px;">
+      <div style="font-size:11px;color:var(--muted);">
+        All saved messages, contacts, roles, scheduled campaigns, and media remain preserved when relinking.
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <input id="waReloginPhoneInput" type="text" class="bcast-input grow" placeholder="Optional phone for pairing code (e.g. 9198...)" />
+        <button id="waReloginSubmitBtn" type="button" class="primary-btn-sm" onclick="submitWaRelogin()">Relogin / New QR</button>
+      </div>
+      <div id="waModalErrorBox" style="display:none;font-size:12px;color:#ff8d97;background:rgba(244,91,105,0.1);border:1px solid rgba(244,91,105,0.3);border-radius:8px;padding:8px 10px;"></div>
+    </div>
+  </div>
+</dialog>
+
+<!-- Media Storage Compression Modal -->
+<dialog id="mediaCompressModal" class="bcast-modal" style="max-width:560px;">
+  <div class="modal-hdr">
+    <div style="display:flex;align-items:center;gap:8px;">
+      <strong>Media Compression &amp; Storage Saver</strong>
+      <span id="compressStateBadge" class="badge-status badge-cancelled">IDLE</span>
+    </div>
+    <button type="button" class="ghost-btn" onclick="closeMediaCompressModal()">✕</button>
+  </div>
+  <div class="modal-body bcast-modal-body">
+    <div style="font-size:12px;color:var(--muted);line-height:1.5;">
+      Re-encodes oversized images and videos to save disk space while keeping <strong>filenames, captions, OCR text, and FTS5 search 100% untouched</strong>. Original files are kept if compression isn't smaller.
+    </div>
+
+    <div id="compressCapRow" class="compress-cap-row"></div>
+
+    <div class="bcast-field">
+      <label class="bcast-label">Compression Scope</label>
+      <div class="bcast-toggle-group">
+        <label class="bcast-toggle-opt"><input type="radio" name="compressScope" value="all" checked/><span>All Images &amp; Videos</span></label>
+        <label class="bcast-toggle-opt"><input type="radio" name="compressScope" value="images"/><span>Images Only</span></label>
+        <label class="bcast-toggle-opt"><input type="radio" name="compressScope" value="videos"/><span>Videos Only</span></label>
+      </div>
+      <div id="compressPendingHint" style="font-size:11px;color:var(--muted);margin-top:4px;">Checking stored files...</div>
+    </div>
+
+    <div style="background:#091219;border:1px solid var(--border);border-radius:10px;padding:12px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;margin-bottom:6px;">
+        <span id="compressProgressLabel" style="color:var(--text-soft);font-weight:600;">Ready to optimize stored media</span>
+        <strong id="compressPercent" style="color:var(--accent);">0%</strong>
+      </div>
+      <div style="width:100%;height:8px;background:rgba(255,255,255,0.08);border-radius:999px;overflow:hidden;">
+        <div id="compressProgressBar" style="width:0%;height:100%;background:linear-gradient(90deg,var(--accent),#38bdf8);transition:width 0.25s ease;"></div>
+      </div>
+      <div id="compressCurrentFile" style="font-size:11px;color:var(--muted);margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"></div>
+    </div>
+
+    <div class="compress-kpi-grid">
+      <div class="compress-kpi"><span class="lbl">Processed</span><span id="cmpProcessed" class="val">0 / 0</span></div>
+      <div class="compress-kpi"><span class="lbl">Compressed</span><span id="cmpCompressed" class="val good">0</span></div>
+      <div class="compress-kpi"><span class="lbl">Skipped</span><span id="cmpSkipped" class="val">0</span></div>
+      <div class="compress-kpi"><span class="lbl">Space Saved</span><span id="cmpSaved" class="val good">0 MB</span></div>
+    </div>
+
+    <div id="compressErrorBox" style="display:none;font-size:11px;color:#ff8d97;background:rgba(244,91,105,0.1);border:1px solid rgba(244,91,105,0.3);border-radius:8px;padding:8px 10px;"></div>
+
+    <div class="bcast-modal-actions" style="margin-top:4px;justify-content:space-between;align-items:center;">
+      <button id="compressStopBtn" type="button" class="ghost-btn-sm" style="display:none;color:var(--danger);" onclick="stopMediaCompression()">Stop Job</button>
+      <div style="display:flex;gap:8px;margin-left:auto;">
+        <button type="button" class="ghost-btn-sm" onclick="closeMediaCompressModal()">Close</button>
+        <button id="compressStartBtn" type="button" class="primary-btn-sm" onclick="startMediaCompression()">Start Compression</button>
+      </div>
+    </div>
+  </div>
 </dialog>
 
 <!-- Floating Broadcast Progress Tracker Widget -->
@@ -6948,6 +7230,353 @@ loadChatSuggestions('');
 loadAskHistory();
 runSearch(true);
 checkActiveBroadcastOnLoad();
+initWaStatusMonitor();
+
+// =========================================================================
+// WhatsApp Live Session Status & Auto-Relogin Monitor
+// =========================================================================
+let _waStatusTimer = null;
+let _waLastPromptedSeq = 0;
+let _waWasDisconnected = false;
+let _waLastStatusObj = null;
+
+function initWaStatusMonitor() {
+  pollWaStatus();
+}
+
+function scheduleNextWaPoll(statusObj) {
+  if (_waStatusTimer) clearTimeout(_waStatusTimer);
+  const dlg = document.getElementById('waReloginModal');
+  const modalOpen = dlg && dlg.open;
+  const st = (statusObj && statusObj.status) || '';
+  const fast = modalOpen || st === 'qr_required' || st === 'connecting' || (statusObj && statusObj.relogin_in_progress);
+  _waStatusTimer = setTimeout(pollWaStatus, fast ? 2500 : 8000);
+}
+
+async function pollWaStatus() {
+  let s = null;
+  try {
+    s = await apiGet('/api/wa/status');
+    _waLastStatusObj = s;
+    renderWaStatusUI(s);
+  } catch (_) {
+    // Silent retry on transient network hiccup
+  } finally {
+    scheduleNextWaPoll(s);
+  }
+}
+
+function renderWaStatusUI(s) {
+  if (!s) return;
+  const st = s.status || 'web_only';
+  const pill = document.getElementById('waStatusPill');
+  const pillText = document.getElementById('waStatusPillText');
+  const banner = document.getElementById('waLogoutBanner');
+  const bannerText = document.getElementById('waLogoutBannerText');
+  const dlg = document.getElementById('waReloginModal');
+  const modalDot = document.getElementById('waModalDot');
+  const hero = document.getElementById('waModalHero');
+  const heading = document.getElementById('waModalStatusHeading');
+  const sub = document.getElementById('waModalStatusSub');
+  const qrSec = document.getElementById('waModalQrSection');
+  const qrImg = document.getElementById('waModalQrImg');
+  const pairSec = document.getElementById('waModalPairCodeSection');
+  const pairCodeEl = document.getElementById('waModalPairCode');
+  const reloginBtn = document.getElementById('waReloginSubmitBtn');
+  const errBox = document.getElementById('waModalErrorBox');
+
+  let label = 'WA Web-Only';
+  let pillCls = '';
+  let dotColor = '#7f929f';
+  let heroCls = '';
+  let headTxt = 'Web-Only Mode';
+  let subTxt = 'WhatsApp bot client is not attached to this dashboard instance.';
+
+  if (st === 'connected') {
+    label = 'WA Connected';
+    pillCls = 'connected';
+    dotColor = '#00c896';
+    heroCls = 'ok';
+    const who = s.push_name ? `${s.push_name}` : 'Linked Account';
+    const ph = s.phone_number ? ` (+${s.phone_number})` : '';
+    headTxt = `Connected as ${who}${ph}`;
+    subTxt = 'Real-time message indexing, anti-delete protection, broadcasts, and AI commands are active.';
+  } else if (st === 'logged_out') {
+    label = 'WA Logged Out';
+    pillCls = 'logged_out';
+    dotColor = '#f45b69';
+    heroCls = 'err';
+    headTxt = 'WhatsApp Session Logged Out';
+    subTxt = s.logged_out_reason || 'Your session was logged out or unlinked. Click "Relogin / New QR" to reconnect.';
+  } else if (st === 'qr_required') {
+    label = 'Scan QR to Login';
+    pillCls = 'qr_required';
+    dotColor = '#f45b69';
+    heroCls = 'warn';
+    headTxt = 'Authentication Required';
+    subTxt = s.pairing_code ? 'Enter the pairing code on your phone to link WAmate.' : 'Scan the QR code below with your WhatsApp mobile app to link WAmate.';
+  } else if (st === 'connecting' || st === 'starting') {
+    label = 'WA Connecting...';
+    pillCls = 'connecting';
+    dotColor = '#f59e0b';
+    heroCls = 'warn';
+    headTxt = 'Connecting to WhatsApp...';
+    subTxt = 'Establishing encrypted session. If a QR code is required, it will appear here automatically.';
+  } else if (st === 'disconnected') {
+    label = 'WA Reconnecting';
+    pillCls = 'disconnected';
+    dotColor = '#f59e0b';
+    heroCls = 'warn';
+    headTxt = 'WhatsApp Temporarily Disconnected';
+    subTxt = s.logged_out_reason || s.last_error || 'Connection dropped. Auto-reconnecting if your session is still valid, or relogin manually below.';
+  }
+
+  if (pill) {
+    pill.className = `wa-status-pill ${pillCls}`;
+    pill.title = `${headTxt} — ${subTxt}`;
+  }
+  if (pillText) pillText.textContent = label;
+  if (modalDot) modalDot.style.background = dotColor;
+  if (hero) hero.className = `wa-status-hero ${heroCls}`;
+  if (heading) heading.textContent = headTxt;
+  if (sub) sub.textContent = subTxt;
+
+  // Persistent alert banner when logged out or awaiting QR
+  if (banner) {
+    const needsAuth = (st === 'logged_out' || st === 'qr_required');
+    banner.classList.toggle('visible', needsAuth);
+    if (needsAuth && bannerText) {
+      const reason = s.logged_out_reason ? ` (${esc(s.logged_out_reason)})` : '';
+      bannerText.innerHTML = st === 'qr_required'
+        ? `<strong>WhatsApp Relogin Ready:</strong> Scan the QR code or enter the pairing code to resume.`
+        : `<strong>WhatsApp Session Logged Out${reason}.</strong> Relogin to resume syncing, broadcasts &amp; AI replies.`;
+    }
+  }
+
+  // QR / Pairing Code sections
+  if (qrSec && qrImg) {
+    if (st === 'qr_required' && s.qr_svg_data_uri) {
+      qrImg.src = s.qr_svg_data_uri;
+      qrSec.style.display = 'block';
+    } else {
+      qrSec.style.display = 'none';
+    }
+  }
+  if (pairSec && pairCodeEl) {
+    if (st === 'qr_required' && s.pairing_code) {
+      pairCodeEl.textContent = s.pairing_code;
+      pairSec.style.display = 'block';
+    } else {
+      pairSec.style.display = 'none';
+    }
+  }
+  if (errBox) {
+    if (s.last_error && st !== 'connected') {
+      errBox.textContent = s.last_error;
+      errBox.style.display = 'block';
+    } else {
+      errBox.style.display = 'none';
+    }
+  }
+  if (reloginBtn) {
+    reloginBtn.disabled = !!s.relogin_in_progress || st === 'web_only';
+    reloginBtn.textContent = s.relogin_in_progress ? 'Starting...' : (st === 'connected' ? 'Switch / Relink' : 'Relogin / New QR');
+  }
+
+  // Automatically pop open Relogin Modal whenever a NEW logout or QR event occurs
+  const seq = Number(s.logout_event_seq || 0);
+  if ((st === 'logged_out' || st === 'qr_required') && seq > _waLastPromptedSeq) {
+    _waLastPromptedSeq = seq;
+    _waWasDisconnected = true;
+    if (dlg && !dlg.open) {
+      dlg.showModal();
+    }
+  } else if (st === 'logged_out' || st === 'qr_required') {
+    _waWasDisconnected = true;
+  } else if (st === 'connected' && _waWasDisconnected) {
+    _waWasDisconnected = false;
+    showToast('WhatsApp reconnected successfully!');
+    loadStats();
+    if (dlg && dlg.open) {
+      setTimeout(() => {
+        if (_waLastStatusObj && _waLastStatusObj.status === 'connected' && dlg.open) {
+          dlg.close();
+        }
+      }, 2000);
+    }
+  }
+}
+
+function openWaReloginModal() {
+  const dlg = document.getElementById('waReloginModal');
+  if (!dlg) return;
+  if (_waLastStatusObj) renderWaStatusUI(_waLastStatusObj);
+  if (!dlg.open) dlg.showModal();
+  pollWaStatus();
+}
+
+function closeWaReloginModal() {
+  const dlg = document.getElementById('waReloginModal');
+  if (dlg && dlg.open) dlg.close();
+}
+
+async function submitWaRelogin() {
+  const phoneInp = document.getElementById('waReloginPhoneInput');
+  const phone = (phoneInp ? phoneInp.value : '').trim();
+  const btn = document.getElementById('waReloginSubmitBtn');
+  const curStatus = (_waLastStatusObj && _waLastStatusObj.status) || '';
+  if (curStatus === 'connected' && !confirm('You are currently connected. Unlink this session and generate a new QR code?')) {
+    return;
+  }
+  if (btn) { btn.disabled = true; btn.textContent = 'Starting...'; }
+  try {
+    const res = await fetch('/api/wa/relogin', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone_number: phone }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || 'Relogin request failed');
+    showToast(data.message || 'Relogin started. Waiting for QR code...');
+    // Ensure modal stays synced quickly
+    setTimeout(pollWaStatus, 800);
+  } catch (e) {
+    showToast(`Relogin error: ${e.message}`);
+    if (btn) { btn.disabled = false; btn.textContent = 'Relogin / New QR'; }
+  }
+}
+
+// =========================================================================
+// Search-Safe Media Compression Modal & Live Progress
+// =========================================================================
+let _compressPollTimer = null;
+
+function openMediaCompressModal() {
+  const dlg = document.getElementById('mediaCompressModal');
+  if (!dlg) return;
+  if (!dlg.open) dlg.showModal();
+  pollMediaCompressStatus();
+}
+
+function closeMediaCompressModal() {
+  const dlg = document.getElementById('mediaCompressModal');
+  if (dlg && dlg.open) dlg.close();
+  if (_compressPollTimer) { clearTimeout(_compressPollTimer); _compressPollTimer = null; }
+}
+
+async function pollMediaCompressStatus() {
+  if (_compressPollTimer) { clearTimeout(_compressPollTimer); _compressPollTimer = null; }
+  try {
+    const data = await apiGet('/api/media/compress/status');
+    renderMediaCompressUI(data);
+    const dlg = document.getElementById('mediaCompressModal');
+    if (dlg && dlg.open && (data.status === 'running' || data.status === 'stopping')) {
+      _compressPollTimer = setTimeout(pollMediaCompressStatus, 1200);
+    }
+  } catch (e) {
+    const hint = document.getElementById('compressPendingHint');
+    if (hint) hint.textContent = `Could not load status: ${e.message}`;
+  }
+}
+
+function renderMediaCompressUI(d) {
+  const caps = d.capabilities || {};
+  const pend = d.pending_counts || {};
+  const capRow = document.getElementById('compressCapRow');
+  if (capRow) {
+    capRow.innerHTML = `
+      <span class="stat-pill">Auto-Compress: <b>${caps.enabled ? 'ON' : 'OFF'}</b></span>
+      <span class="stat-pill">Images (Pillow): <b style="color:${caps.pillow_available ? '#00c896' : '#f45b69'}">${caps.pillow_available ? `Ready (max ${caps.image_max_dim}px, q${caps.image_quality})` : 'Missing'}</b></span>
+      <span class="stat-pill">Videos (ffmpeg): <b style="color:${caps.ffmpeg_available ? '#00c896' : '#f45b69'}">${caps.ffmpeg_available ? `Ready (max ${caps.video_max_dim}px, CRF ${caps.video_crf})` : 'Missing'}</b></span>
+    `;
+  }
+
+  const hint = document.getElementById('compressPendingHint');
+  if (hint) {
+    hint.textContent = `${pend.images || 0} image(s) and ${pend.videos || 0} video(s) awaiting check (${pend.compressed_total || 0} already compressed).`;
+  }
+
+  const st = d.status || 'idle';
+  const badge = document.getElementById('compressStateBadge');
+  if (badge) {
+    badge.textContent = st.toUpperCase();
+    badge.className = `badge-status ${
+      st === 'complete' ? 'badge-sent' : (st === 'running' || st === 'stopping' ? 'badge-processing' : (st === 'error' ? 'badge-failed' : 'badge-cancelled'))
+    }`;
+  }
+
+  const pct = Number(d.percent || 0);
+  const bar = document.getElementById('compressProgressBar');
+  const pctEl = document.getElementById('compressPercent');
+  const lbl = document.getElementById('compressProgressLabel');
+  const cur = document.getElementById('compressCurrentFile');
+  if (bar) bar.style.width = `${pct}%`;
+  if (pctEl) pctEl.textContent = `${pct}%`;
+  if (lbl) {
+    if (st === 'running') lbl.textContent = 'Compressing stored media...';
+    else if (st === 'stopping') lbl.textContent = 'Stopping after current file...';
+    else if (st === 'complete') lbl.textContent = 'Compression complete!';
+    else if (st === 'stopped') lbl.textContent = 'Compression paused.';
+    else if (st === 'error') lbl.textContent = 'Compression encountered an error.';
+    else lbl.textContent = 'Ready to optimize stored media';
+  }
+  if (cur) cur.textContent = d.current_file ? `Current: ${d.current_file}` : '';
+
+  const pEl = document.getElementById('cmpProcessed');
+  const cEl = document.getElementById('cmpCompressed');
+  const sEl = document.getElementById('cmpSkipped');
+  const svEl = document.getElementById('cmpSaved');
+  if (pEl) pEl.textContent = `${d.processed || 0} / ${d.total || 0}`;
+  if (cEl) cEl.textContent = `${d.compressed || 0}`;
+  if (sEl) sEl.textContent = `${d.skipped || 0}`;
+  if (svEl) svEl.textContent = `${Number(d.saved_mb || 0).toFixed(2)} MB`;
+
+  const errBox = document.getElementById('compressErrorBox');
+  if (errBox) {
+    if (d.last_error) {
+      errBox.textContent = d.last_error;
+      errBox.style.display = 'block';
+    } else {
+      errBox.style.display = 'none';
+    }
+  }
+
+  const startBtn = document.getElementById('compressStartBtn');
+  const stopBtn = document.getElementById('compressStopBtn');
+  const running = (st === 'running' || st === 'stopping');
+  if (startBtn) startBtn.disabled = running;
+  if (stopBtn) stopBtn.style.display = running ? 'inline-flex' : 'none';
+  if (st === 'complete') loadStats();
+}
+
+async function startMediaCompression() {
+  const scopeEl = document.querySelector('input[name="compressScope"]:checked');
+  const scope = scopeEl ? scopeEl.value : 'all';
+  try {
+    const res = await fetch('/api/media/compress/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scope }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || 'Could not start compression');
+    showToast(data.message || 'Media compression started.');
+    pollMediaCompressStatus();
+  } catch (e) {
+    showToast(`Compression error: ${e.message}`);
+  }
+}
+
+async function stopMediaCompression() {
+  try {
+    const res = await fetch('/api/media/compress/stop', { method: 'POST' });
+    const data = await res.json();
+    showToast(data.message || 'Stopping compression...');
+    pollMediaCompressStatus();
+  } catch (e) {
+    showToast(`Error: ${e.message}`);
+  }
+}
 </script>
 </body>
 </html>
@@ -7124,6 +7753,11 @@ class WebUIServer:
         self.campaign_attachments_dir = (self.downloads_dir.parent / "campaign_attachments").resolve()
         self.campaign_attachments_dir.mkdir(parents=True, exist_ok=True)
         self.thumbs_dir = (self.downloads_dir.parent / "thumbs").resolve()
+        self.compressor = (
+            getattr(bot_client, "compressor", None)
+            if bot_client is not None
+            else None
+        ) or MediaCompressionManager(db, downloads_dir=self.downloads_dir)
         self._thumb_sem = threading.Semaphore(2)
         self._thumb_locks_guard = threading.Lock()
         self._thumb_locks: dict[str, threading.Lock] = {}
@@ -7418,10 +8052,42 @@ class WebUIServer:
                                 pass
                         stats["stored_mb"] = stored_mb
                         stats["gemini_available"] = parent.gemini is not None
-                        stats["whatsapp_connected"] = parent.bot_client is not None
+                        if parent.bot_client and hasattr(parent.bot_client, "get_connection_status"):
+                            wa_state = parent.bot_client.get_connection_status()
+                            stats["whatsapp_connected"] = bool(wa_state.get("is_connected"))
+                            stats["whatsapp_logged_in"] = bool(wa_state.get("is_logged_in"))
+                            stats["whatsapp_status"] = wa_state.get("status", "unknown")
+                        else:
+                            stats["whatsapp_connected"] = parent.bot_client is not None
+                            stats["whatsapp_logged_in"] = parent.bot_client is not None
+                            stats["whatsapp_status"] = "connected" if parent.bot_client is not None else "web_only"
                         stats["model_name"] = Config.GEMINI_MODEL
                         stats["api_keys_count"] = len(Config.GEMINI_API_KEYS)
                         self._send_json(stats)
+                        return
+
+                    if path == "/api/wa/status":
+                        if parent.bot_client and hasattr(parent.bot_client, "get_connection_status"):
+                            self._send_json(parent.bot_client.get_connection_status())
+                        else:
+                            self._send_json({
+                                "status": "web_only",
+                                "is_logged_in": False,
+                                "is_connected": False,
+                                "phone_number": "",
+                                "push_name": "",
+                                "has_qr": False,
+                                "qr_svg_data_uri": "",
+                                "pairing_code": "",
+                                "logged_out_reason": "",
+                                "last_error": "",
+                                "relogin_in_progress": False,
+                                "logout_event_seq": 0,
+                            })
+                        return
+
+                    if path == "/api/media/compress/status":
+                        self._send_json(parent.compressor.get_status())
                         return
 
                     if path == "/api/ask/history":
@@ -8000,6 +8666,28 @@ class WebUIServer:
                         self._send_json({"ok": True, "message": "Morning executive digest delivered to self-chat!", "digest": detail})
                     else:
                         self._send_json({"ok": False, "error": detail}, status=500)
+                    return
+
+                if path == "/api/wa/relogin":
+                    payload = self._read_json_body(max_bytes=4096) or {}
+                    phone_num = str(payload.get("phone_number") or "").strip()
+                    if not parent.bot_client or not hasattr(parent.bot_client, "start_relogin"):
+                        self._send_json({"ok": False, "error": "WhatsApp bot client is not active (web-only mode)."}, status=503)
+                        return
+                    ok, msg = parent.bot_client.start_relogin(phone_number=phone_num)
+                    self._send_json({"ok": ok, "message": msg if ok else "", "error": "" if ok else msg}, status=200 if ok else 409)
+                    return
+
+                if path == "/api/media/compress/start":
+                    payload = self._read_json_body(max_bytes=4096) or {}
+                    scope = str(payload.get("scope") or "all").strip().lower()
+                    ok, msg = parent.compressor.start(scope=scope)
+                    self._send_json({"ok": ok, "message": msg if ok else "", "error": "" if ok else msg, "status": parent.compressor.get_status()}, status=200 if ok else 409)
+                    return
+
+                if path == "/api/media/compress/stop":
+                    ok, msg = parent.compressor.stop()
+                    self._send_json({"ok": ok, "message": msg, "status": parent.compressor.get_status()})
                     return
 
                 if path == "/api/campaigns/import_excel":

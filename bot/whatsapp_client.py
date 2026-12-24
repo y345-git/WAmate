@@ -1,4 +1,6 @@
+import base64
 import hashlib
+import io
 import os
 import logging
 import re
@@ -12,7 +14,17 @@ from typing import Any
 import segno
 from pathlib import Path
 from neonize.client import NewClient
-from neonize.events import ConnectedEv, HistorySyncEv, MessageEv, LoggedOutEv
+from neonize.events import (
+    ConnectedEv,
+    DisconnectedEv,
+    ConnectFailureEv,
+    HistorySyncEv,
+    MessageEv,
+    LoggedOutEv,
+    PairStatusEv,
+    StreamReplacedEv,
+    TemporaryBanEv,
+)
 from neonize.proto.waE2E.WAWebProtobufsE2E_pb2 import Message
 from neonize.utils.enum import ChatPresence, ChatPresenceMedia
 from neonize.utils import ClientName
@@ -20,6 +32,7 @@ from neonize.utils import ClientName
 from .config import Config
 from .database import DatabaseManager, DOWNLOADABLE_MEDIA_TYPES, _format_timestamp
 from .gemini_agent import GeminiAgent
+from .media_compressor import MediaCompressionManager, compress_media_file
 from .utils import (
     LOCAL_DOC_INDEXABLE_EXTS,
     MessageDeduplicator,
@@ -104,7 +117,198 @@ class WhatsAppBot:
         # Background campaign scheduler worker
         self._scheduler_thread: threading.Thread | None = None
 
+        # Media Compression Manager (shared with Web UI for retroactive batch compression)
+        self.compressor = MediaCompressionManager(self.db, downloads_dir=Config.DOWNLOADS_DIR)
+
+        # Live WhatsApp connection/login state (exposed to Web UI dashboard & relogin modal)
+        self._wa_auth_lock = threading.Lock()
+        self._relogin_lock = threading.Lock()
+        self._relogin_thread: threading.Thread | None = None
+        self._connection_state: dict[str, Any] = {
+            "status": "starting",  # starting | connecting | qr_required | connected | disconnected | logged_out
+            "is_logged_in": False,
+            "is_connected": False,
+            "phone_number": self.phone_number or "",
+            "push_name": "",
+            "qr_data": "",
+            "qr_svg_data_uri": "",
+            "qr_updated_at": 0,
+            "pairing_code": "",
+            "logged_out_reason": "",
+            "last_error": "",
+            "last_connected_at": 0,
+            "last_disconnected_at": 0,
+            "last_logged_out_at": 0,
+            "logout_event_seq": 0,
+            "relogin_in_progress": False,
+        }
+
         self._register_handlers()
+
+    @staticmethod
+    def _make_qr_svg_data_uri(qr_string: str) -> str:
+        """Render a WhatsApp pairing QR payload to an offline inline SVG data URI via segno."""
+        try:
+            qr = segno.make(qr_string)
+            buf = io.BytesIO()
+            qr.save(buf, kind="svg", scale=6, border=2, dark="#0b141a", light="#ffffff", xmldecl=False)
+            b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+            return f"data:image/svg+xml;base64,{b64}"
+        except Exception as exc:
+            logger.debug("Could not render QR SVG data URI: %s", exc)
+            return ""
+
+    @staticmethod
+    def _format_logout_reason(event: Any) -> str:
+        """Convert neonize LoggedOutEv.Reason enum to a clear human-readable message."""
+        try:
+            reason_num = int(getattr(event, "Reason", 0))
+            field_desc = LoggedOutEv.DESCRIPTOR.fields_by_name.get("Reason")
+            if field_desc and field_desc.enum_type:
+                val = field_desc.enum_type.values_by_number.get(reason_num)
+                if val:
+                    labels = {
+                        "GENERIC": "Session closed by WhatsApp.",
+                        "LOGGED_OUT": "Logged out from WhatsApp on your phone.",
+                        "TEMP_BANNED": "Account temporarily banned by WhatsApp.",
+                        "MAIN_DEVICE_GONE": "Primary phone device was disconnected or inactive too long.",
+                        "UNKNOWN_LOGOUT": "Unknown logout event received from WhatsApp.",
+                        "CLIENT_OUTDATED": "WhatsApp client protocol version is outdated.",
+                        "BAD_USER_AGENT": "Client user agent rejected by WhatsApp.",
+                        "INTERNAL_SERVER_ERROR": "WhatsApp server internal error forced logout.",
+                        "SERVICE_UNAVAILABLE": "WhatsApp service temporarily unavailable.",
+                    }
+                    return labels.get(val.name, f"Logged out ({val.name}).")
+        except Exception:
+            pass
+        return "Session logged out from WhatsApp. Please relink your device."
+
+    def _set_connection_state(self, **updates: Any) -> None:
+        with self._wa_auth_lock:
+            self._connection_state.update(updates)
+
+    def get_connection_status(self) -> dict[str, Any]:
+        """Return live thread-safe WhatsApp connection & authentication status for the Web UI."""
+        with self._wa_auth_lock:
+            snap = dict(self._connection_state)
+
+        # Cross-check live neonize client flags when safe
+        try:
+            cli = getattr(self, "client", None)
+            if cli is not None:
+                live_conn = bool(getattr(cli, "is_connected", False))
+                live_login = bool(getattr(cli, "is_logged_in", False))
+                snap["is_connected"] = live_conn or snap["status"] == "connected"
+                if snap["status"] not in ("logged_out", "qr_required"):
+                    snap["is_logged_in"] = live_login or snap["status"] == "connected"
+                    if live_conn and live_login:
+                        snap["status"] = "connected"
+                else:
+                    snap["is_logged_in"] = False
+                    snap["is_connected"] = False
+        except Exception:
+            pass
+
+        # Avoid sending oversized raw QR string if SVG data URI is already available
+        if snap.get("qr_svg_data_uri"):
+            snap["has_qr"] = True
+        else:
+            snap["has_qr"] = bool(snap.get("qr_data"))
+        return snap
+
+    def start_relogin(self, phone_number: str = "") -> tuple[bool, str]:
+        """Reset stale session credentials and start a fresh WhatsApp relogin/QR session in-process.
+
+        Preserves all indexed messages, contacts, roles, scheduled campaigns, and saved media.
+        """
+        if not self._relogin_lock.acquire(blocking=False):
+            return False, "A relogin attempt is already in progress."
+
+        clean_phone = clean_phone_number(phone_number) if phone_number else ""
+        if clean_phone:
+            self.phone_number = clean_phone
+
+        def _do_relogin() -> None:
+            try:
+                now_ts = int(time.time())
+                self._set_connection_state(
+                    status="connecting",
+                    is_logged_in=False,
+                    is_connected=False,
+                    qr_data="",
+                    qr_svg_data_uri="",
+                    pairing_code="",
+                    last_error="",
+                    relogin_in_progress=True,
+                )
+
+                # 1. Gracefully disconnect the old client without stopping DB/WebUI/Scheduler workers
+                old_cli = getattr(self, "client", None)
+                if old_cli is not None:
+                    try:
+                        if getattr(old_cli, "is_connected", False):
+                            old_cli.disconnect()
+                    except Exception as exc:
+                        logger.debug("Old client disconnect during relogin: %s", exc)
+
+                # 2. Remove stale session sqlite files only (NEVER touch messages DB or downloads!)
+                session_path = Path(self.session_db_path)
+                for p in (session_path, Path(f"{session_path}-shm"), Path(f"{session_path}-wal")):
+                    if p.exists():
+                        try:
+                            p.unlink()
+                            logger.info("Removed old session file for relogin: %s", p.name)
+                        except Exception as exc:
+                            logger.warning("Could not delete session file %s: %s", p, exc)
+
+                # 3. Create fresh Neonize client & re-register all event handlers
+                self.client = NewClient(self.session_db_path)
+                self.my_jid = None
+                self.my_user_number = ""
+                self.my_canonical_jid = ""
+                self.my_non_ad_jid = None
+                self.my_lid_number = ""
+                self.my_lid_jid = ""
+                self._register_handlers()
+
+                # 4. Optional pairing code if user requested phone-number linking
+                if clean_phone:
+                    try:
+                        code = self.client.PairPhone(
+                            clean_phone,
+                            show_push_notification=True,
+                            client_name=ClientName.LINUX,
+                        )
+                        self._set_connection_state(
+                            status="qr_required",
+                            pairing_code=str(code),
+                            qr_updated_at=now_ts,
+                            phone_number=clean_phone,
+                        )
+                        logger.info("Generated pairing code for relogin: %s", code)
+                    except Exception as exc:
+                        logger.warning("Pairing code relogin failed (%s); falling back to QR code.", exc)
+                        self._set_connection_state(last_error=f"Pairing code failed: {exc}. Using QR code instead.")
+
+                # 5. Connect (blocks until disconnect/logout, triggering @qr then ConnectedEv)
+                logger.info("Starting fresh WhatsApp relogin connection...")
+                self.client.connect()
+            except Exception as exc:
+                logger.exception("Relogin failed: %s", exc)
+                self._set_connection_state(
+                    status="logged_out",
+                    is_logged_in=False,
+                    is_connected=False,
+                    last_error=str(exc),
+                    relogin_in_progress=False,
+                )
+            finally:
+                self._set_connection_state(relogin_in_progress=False)
+                self._relogin_lock.release()
+
+        self._relogin_thread = threading.Thread(target=_do_relogin, daemon=True, name="WAReloginWorker")
+        self._relogin_thread.start()
+        return True, "Relogin started. Waiting for WhatsApp QR code..."
 
     def _register_handlers(self) -> None:
         """Register event listeners for Neonize client."""
@@ -113,6 +317,19 @@ class WhatsAppBot:
         @self.client.qr
         def on_qr(client: NewClient, data: bytes):
             qr_string = data.decode("utf-8")
+            qr_svg = self._make_qr_svg_data_uri(qr_string)
+            with self._wa_auth_lock:
+                seq = int(self._connection_state.get("logout_event_seq", 0))
+            self._set_connection_state(
+                status="qr_required",
+                is_logged_in=False,
+                is_connected=False,
+                qr_data=qr_string,
+                qr_svg_data_uri=qr_svg,
+                qr_updated_at=int(time.time()),
+                relogin_in_progress=False,
+                logout_event_seq=seq if seq > 0 else 1,
+            )
             print("\n" + "=" * 60)
             print("  SCAN THIS QR CODE IN WHATSAPP TO LINK YOUR BOT:")
             print("=" * 60 + "\n")
@@ -133,6 +350,21 @@ class WhatsAppBot:
                 self.my_canonical_jid = f"{self.my_user_number}@s.whatsapp.net"
                 self.my_non_ad_jid = clean_recipient_jid(self.my_jid)
                 push_name = device.PushName or "You"
+
+                self._set_connection_state(
+                    status="connected",
+                    is_logged_in=True,
+                    is_connected=True,
+                    phone_number=self.my_user_number,
+                    push_name=push_name,
+                    qr_data="",
+                    qr_svg_data_uri="",
+                    pairing_code="",
+                    logged_out_reason="",
+                    last_error="",
+                    last_connected_at=int(time.time()),
+                    relogin_in_progress=False,
+                )
 
                 self.my_lid_number = ""
                 self.my_lid_jid = ""
@@ -469,7 +701,93 @@ class WhatsAppBot:
         # 5. Logged Out Event
         @self.client.event(LoggedOutEv)
         def on_logged_out(client: NewClient, event: LoggedOutEv):
-            logger.warning("Session logged out from WhatsApp. Re-authentication will be required.")
+            reason_msg = self._format_logout_reason(event)
+            now_ts = int(time.time())
+            with self._wa_auth_lock:
+                next_seq = int(self._connection_state.get("logout_event_seq", 0)) + 1
+                self._connection_state.update(
+                    {
+                        "status": "logged_out",
+                        "is_logged_in": False,
+                        "is_connected": False,
+                        "logged_out_reason": reason_msg,
+                        "last_logged_out_at": now_ts,
+                        "logout_event_seq": next_seq,
+                        "qr_data": "",
+                        "qr_svg_data_uri": "",
+                        "pairing_code": "",
+                        "relogin_in_progress": False,
+                    }
+                )
+            logger.warning("Session logged out from WhatsApp (%s). Relogin required via Web UI or terminal.", reason_msg)
+
+        # 6. Disconnected Event (transient drop vs logged out)
+        @self.client.event(DisconnectedEv)
+        def on_disconnected(client: NewClient, event: DisconnectedEv):
+            now_ts = int(time.time())
+            with self._wa_auth_lock:
+                cur_status = self._connection_state.get("status", "")
+                self._connection_state["is_connected"] = False
+                self._connection_state["last_disconnected_at"] = now_ts
+                if cur_status not in ("logged_out", "qr_required"):
+                    self._connection_state["status"] = "disconnected"
+            logger.warning("WhatsApp connection dropped; whatsmeow will attempt auto-reconnect if session is valid.")
+
+        # 7. Connect Failure Event
+        @self.client.event(ConnectFailureEv)
+        def on_connect_failure(client: NewClient, event: ConnectFailureEv):
+            msg = str(getattr(event, "Message", "") or "Connection failure").strip()
+            self._set_connection_state(
+                is_connected=False,
+                last_error=msg,
+                last_disconnected_at=int(time.time()),
+            )
+            logger.warning("WhatsApp connect failure: %s", msg)
+
+        # 8. Stream Replaced (another session with same creds took over)
+        @self.client.event(StreamReplacedEv)
+        def on_stream_replaced(client: NewClient, event: StreamReplacedEv):
+            with self._wa_auth_lock:
+                next_seq = int(self._connection_state.get("logout_event_seq", 0)) + 1
+                self._connection_state.update(
+                    {
+                        "status": "disconnected",
+                        "is_connected": False,
+                        "logged_out_reason": "Session was replaced by another active WAmate instance using the same credentials.",
+                        "last_disconnected_at": int(time.time()),
+                        "logout_event_seq": next_seq,
+                    }
+                )
+            logger.warning("WhatsApp stream replaced by another instance.")
+
+        # 9. Temporary Ban Event
+        @self.client.event(TemporaryBanEv)
+        def on_temp_ban(client: NewClient, event: TemporaryBanEv):
+            expire = getattr(event, "Expire", 0)
+            msg = f"WhatsApp temporary ban detected (expire code: {expire})."
+            with self._wa_auth_lock:
+                next_seq = int(self._connection_state.get("logout_event_seq", 0)) + 1
+                self._connection_state.update(
+                    {
+                        "status": "logged_out",
+                        "is_logged_in": False,
+                        "is_connected": False,
+                        "logged_out_reason": msg,
+                        "last_logged_out_at": int(time.time()),
+                        "logout_event_seq": next_seq,
+                    }
+                )
+            logger.error(msg)
+
+        # 10. Pair Status Event
+        @self.client.event(PairStatusEv)
+        def on_pair_status(client: NewClient, event: PairStatusEv):
+            err = str(getattr(event, "Error", "") or "").strip()
+            if err:
+                self._set_connection_state(last_error=f"Pairing error: {err}")
+                logger.warning("WhatsApp PairStatus error: %s", err)
+            else:
+                logger.info("WhatsApp device paired successfully!")
 
     def get_self_chat_jid(self) -> Any:
         """Resolve a valid, device-clean recipient JID (Device=0) for sending messages into self-chat."""
@@ -1218,8 +1536,52 @@ class WhatsAppBot:
 
             self.db.update_message_local_path(msg_id, str(file_path), media_hash=file_hash)
             logger.info("Successfully downloaded media file: %s (%d bytes)", file_path, len(binary_data))
+
+            # IMPORTANT (Search Safety): Index crisp ORIGINAL image/doc text BEFORE compressing!
             self._maybe_index_local_media(msg_id, str(file_path), mimetype)
-            return str(file_path), filename, mimetype, None
+
+            # Optional search-safe compression for images & videos (never modifies filenames, captions, or OCR cache)
+            final_path = str(file_path)
+            final_mime = mimetype
+            media_type = str(row.get("media_type") or "").strip().lower()
+            if Config.ENABLE_MEDIA_COMPRESSION and media_type in ("image", "video"):
+                try:
+                    c_res = compress_media_file(file_path, media_type=media_type, mimetype=mimetype)
+                    if c_res.get("compressed"):
+                        final_path = str(c_res["new_path"])
+                        final_mime = str(c_res.get("new_mimetype") or mimetype)
+                        new_sz = int(c_res["new_size"])
+                        old_sz = int(c_res["old_size"])
+                        pct = ((old_sz - new_sz) / max(1, old_sz)) * 100.0
+                        self.db.update_compressed_media_path(
+                            old_path=str(file_path),
+                            new_path=final_path,
+                            new_mimetype=final_mime,
+                            new_size=new_sz,
+                        )
+                        logger.info(
+                            "Compressed %s '%s': %.1f KB -> %.1f KB (saved %.1f%%)",
+                            media_type,
+                            filename,
+                            old_sz / 1024,
+                            new_sz / 1024,
+                            pct,
+                        )
+                    else:
+                        reason = str(c_res.get("reason") or "")
+                        if reason in (
+                            "below_min_size",
+                            "already_optimal",
+                            "animated_image",
+                            "non_compressible_type",
+                            "unsupported_ext",
+                            "unsupported_type",
+                        ):
+                            self.db.mark_media_compressed(str(file_path), flag=2)
+                except Exception as c_exc:
+                    logger.debug("Media compression skipped for %s: %s", msg_id, c_exc)
+
+            return final_path, filename, final_mime, None
         except Exception as e:
             err_str = str(e).strip()
             # Mark ALL download failures in database so it NEVER endlessly retries dead links
@@ -2495,6 +2857,7 @@ class WhatsAppBot:
         self._start_scheduler_worker()
 
         logger.info("Starting WhatsApp client connection...")
+        self._set_connection_state(status="connecting")
         self.client.connect()
 
     def unlink(self, delete_data: bool = False) -> str:

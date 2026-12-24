@@ -189,6 +189,7 @@ class DatabaseManager:
                 ("is_edited", "INTEGER DEFAULT 0"),
                 ("edited_at", "INTEGER DEFAULT 0"),
                 ("original_text", "TEXT DEFAULT ''"),
+                ("media_compressed", "INTEGER DEFAULT 0"),
             ]:
                 if col_name not in existing_cols:
                     conn.execute(f"ALTER TABLE messages ADD COLUMN {col_name} {col_type};")
@@ -204,6 +205,7 @@ class DatabaseManager:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_messages_local_doc ON messages(local_doc_done);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_messages_is_deleted ON messages(is_deleted);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_messages_is_edited ON messages(is_edited);")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_messages_media_compressed ON messages(media_compressed);")
 
             # 3. Full-Text Search Virtual Table (FTS5)
             conn.execute(
@@ -1100,6 +1102,108 @@ class DatabaseManager:
                 if p.exists() and p.is_file() and p.stat().st_size > 0:
                     return str(p)
         return None
+
+    def update_compressed_media_path(
+        self,
+        old_path: str,
+        new_path: str,
+        new_mimetype: str = "",
+        new_size: int = 0,
+    ) -> int:
+        """Update local_path, mimetype, size, and compressed flag for all rows pointing to old_path.
+
+        Note: Never touches text, chat_name, sender_name, media_filename, or media_ocr_cache,
+        so FTS5 search and OCR search remain 100% intact.
+        """
+        with self._get_connection() as conn:
+            if new_mimetype and new_size > 0:
+                cur = conn.execute(
+                    """
+                    UPDATE messages
+                    SET local_path = ?, media_mimetype = ?, media_size = ?, media_compressed = 1
+                    WHERE local_path = ?
+                    """,
+                    (new_path, new_mimetype, int(new_size), old_path),
+                )
+            elif new_size > 0:
+                cur = conn.execute(
+                    """
+                    UPDATE messages
+                    SET local_path = ?, media_size = ?, media_compressed = 1
+                    WHERE local_path = ?
+                    """,
+                    (new_path, int(new_size), old_path),
+                )
+            else:
+                cur = conn.execute(
+                    "UPDATE messages SET local_path = ?, media_compressed = 1 WHERE local_path = ?",
+                    (new_path, old_path),
+                )
+            conn.commit()
+            return cur.rowcount or 0
+
+    def mark_media_compressed(self, local_path: str, flag: int = 1) -> int:
+        """Mark all DB rows referencing local_path with media_compressed flag (1=compressed, 2=checked/skipped)."""
+        with self._get_connection() as conn:
+            cur = conn.execute(
+                "UPDATE messages SET media_compressed = ? WHERE local_path = ?",
+                (int(flag), local_path),
+            )
+            conn.commit()
+            return cur.rowcount or 0
+
+    def get_compressible_media_candidates(
+        self, scope: str = "all", limit: int = 50000
+    ) -> list[dict[str, Any]]:
+        """Return distinct stored image/video files not yet compressed or checked."""
+        clean_scope = (scope or "all").strip().lower()
+        if clean_scope == "images":
+            type_sql = "media_type = 'image'"
+        elif clean_scope == "videos":
+            type_sql = "media_type = 'video'"
+        else:
+            type_sql = "media_type IN ('image', 'video')"
+
+        with self._get_connection() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT local_path,
+                       MAX(media_type) AS media_type,
+                       MAX(COALESCE(media_mimetype, '')) AS media_mimetype,
+                       MAX(COALESCE(media_filename, '')) AS media_filename,
+                       MAX(COALESCE(media_size, 0)) AS media_size
+                FROM messages
+                WHERE {type_sql}
+                  AND local_path IS NOT NULL
+                  AND local_path NOT LIKE '[%'
+                  AND COALESCE(media_compressed, 0) = 0
+                GROUP BY local_path
+                ORDER BY MAX(COALESCE(media_size, 0)) DESC, MAX(timestamp) DESC
+                LIMIT ?
+                """,
+                (max(1, int(limit)),),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_uncompressed_media_counts(self) -> dict[str, int]:
+        """Count distinct stored images/videos awaiting compression vs already compressed."""
+        with self._get_connection() as conn:
+            row = conn.execute(
+                """
+                SELECT
+                    COUNT(DISTINCT CASE WHEN media_type = 'image' AND COALESCE(media_compressed, 0) = 0 THEN local_path END) AS images,
+                    COUNT(DISTINCT CASE WHEN media_type = 'video' AND COALESCE(media_compressed, 0) = 0 THEN local_path END) AS videos,
+                    COUNT(DISTINCT CASE WHEN COALESCE(media_compressed, 0) = 1 THEN local_path END) AS compressed_total
+                FROM messages
+                WHERE media_type IN ('image', 'video')
+                  AND local_path IS NOT NULL
+                  AND local_path NOT LIKE '[%'
+                """
+            ).fetchone()
+            imgs = int(row["images"] or 0) if row else 0
+            vids = int(row["videos"] or 0) if row else 0
+            comp = int(row["compressed_total"] or 0) if row else 0
+            return {"images": imgs, "videos": vids, "total": imgs + vids, "compressed_total": comp}
 
     def _mark_local_index_done(
         self,
@@ -2256,16 +2360,19 @@ class DatabaseManager:
 
             total_stored_media = 0
             dedup_saved_files = 0
+            total_compressed_media = 0
             try:
                 stored_row = cursor.execute(
                     """
-                    SELECT COUNT(*), COUNT(DISTINCT local_path)
+                    SELECT COUNT(*), COUNT(DISTINCT local_path),
+                           COUNT(DISTINCT CASE WHEN COALESCE(media_compressed, 0) = 1 THEN local_path END)
                     FROM messages
                     WHERE local_path IS NOT NULL AND local_path NOT LIKE '[%'
                     """
                 ).fetchone()
                 total_stored_media = stored_row[0] or 0
                 distinct_stored = stored_row[1] or 0
+                total_compressed_media = stored_row[2] or 0
                 dedup_saved_files = max(0, total_stored_media - distinct_stored)
             except Exception:
                 pass
@@ -2320,6 +2427,7 @@ class DatabaseManager:
                 "total_deleted": total_deleted,
                 "total_edited": total_edited,
                 "total_stored_media": total_stored_media,
+                "total_compressed_media": total_compressed_media,
                 "dedup_saved_files": dedup_saved_files,
                 "raw_blob_mb": raw_blob_mb,
                 "oldest_timestamp": oldest_ts,
