@@ -3010,13 +3010,15 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
     animation: waPulse 1.4s ease-in-out infinite;
   }
   .wa-status-pill.logged_out,
-  .wa-status-pill.qr_required {
+  .wa-status-pill.qr_required,
+  .wa-status-pill.client_outdated {
     background: rgba(244, 91, 105, 0.16);
     border-color: rgba(244, 91, 105, 0.5);
     color: #ff8d97;
   }
   .wa-status-pill.logged_out .wa-status-dot,
-  .wa-status-pill.qr_required .wa-status-dot {
+  .wa-status-pill.qr_required .wa-status-dot,
+  .wa-status-pill.client_outdated .wa-status-dot {
     background: #f45b69;
     box-shadow: 0 0 9px rgba(244, 91, 105, 0.85);
     animation: waPulse 1.1s ease-in-out infinite;
@@ -7301,6 +7303,13 @@ function renderWaStatusUI(s) {
     const ph = s.phone_number ? ` (+${s.phone_number})` : '';
     headTxt = `Connected as ${who}${ph}`;
     subTxt = 'Real-time message indexing, anti-delete protection, broadcasts, and AI commands are active.';
+  } else if (st === 'client_outdated') {
+    label = 'WA Outdated (405)';
+    pillCls = 'client_outdated';
+    dotColor = '#f45b69';
+    heroCls = 'err';
+    headTxt = 'WhatsApp Client Outdated (405)';
+    subTxt = s.logged_out_reason || "WhatsApp deprecated this neonize version. Run 'pip install --upgrade neonize' on your server and restart WAmate.";
   } else if (st === 'logged_out') {
     label = 'WA Logged Out';
     pillCls = 'logged_out';
@@ -7341,15 +7350,19 @@ function renderWaStatusUI(s) {
   if (heading) heading.textContent = headTxt;
   if (sub) sub.textContent = subTxt;
 
-  // Persistent alert banner when logged out or awaiting QR
+  // Persistent alert banner when logged out, awaiting QR, or client outdated
   if (banner) {
-    const needsAuth = (st === 'logged_out' || st === 'qr_required');
+    const needsAuth = (st === 'logged_out' || st === 'qr_required' || st === 'client_outdated');
     banner.classList.toggle('visible', needsAuth);
     if (needsAuth && bannerText) {
       const reason = s.logged_out_reason ? ` (${esc(s.logged_out_reason)})` : '';
-      bannerText.innerHTML = st === 'qr_required'
-        ? `<strong>WhatsApp Relogin Ready:</strong> Scan the QR code or enter the pairing code to resume.`
-        : `<strong>WhatsApp Session Logged Out${reason}.</strong> Relogin to resume syncing, broadcasts &amp; AI replies.`;
+      if (st === 'client_outdated') {
+        bannerText.innerHTML = `<strong>WhatsApp Client Outdated (405):</strong> Run <code>pip install --upgrade neonize</code> on your server and restart WAmate.`;
+      } else if (st === 'qr_required') {
+        bannerText.innerHTML = `<strong>WhatsApp Relogin Ready:</strong> Scan the QR code or enter the pairing code to resume.`;
+      } else {
+        bannerText.innerHTML = `<strong>WhatsApp Session Logged Out${reason}.</strong> Relogin to resume syncing, broadcasts &amp; AI replies.`;
+      }
     }
   }
 
@@ -7383,15 +7396,15 @@ function renderWaStatusUI(s) {
     reloginBtn.textContent = s.relogin_in_progress ? 'Starting...' : (st === 'connected' ? 'Switch / Relink' : 'Relogin / New QR');
   }
 
-  // Automatically pop open Relogin Modal whenever a NEW logout or QR event occurs
+  // Automatically pop open Relogin Modal whenever a NEW logout, QR, or client-outdated event occurs
   const seq = Number(s.logout_event_seq || 0);
-  if ((st === 'logged_out' || st === 'qr_required') && seq > _waLastPromptedSeq) {
+  if ((st === 'logged_out' || st === 'qr_required' || st === 'client_outdated') && seq > _waLastPromptedSeq) {
     _waLastPromptedSeq = seq;
     _waWasDisconnected = true;
     if (dlg && !dlg.open) {
       dlg.showModal();
     }
-  } else if (st === 'logged_out' || st === 'qr_required') {
+  } else if (st === 'logged_out' || st === 'qr_required' || st === 'client_outdated') {
     _waWasDisconnected = true;
   } else if (st === 'connected' && _waWasDisconnected) {
     _waWasDisconnected = false;
@@ -8847,6 +8860,15 @@ class WebUIServer:
         class _ReusableHTTPServer(ThreadingHTTPServer):
             allow_reuse_address = True
             daemon_threads = True
+
+            def handle_error(self, request: Any, client_address: Any) -> None:
+                import sys
+
+                exc = sys.exc_info()[1]
+                if isinstance(exc, (ConnectionResetError, BrokenPipeError, ConnectionAbortedError, TimeoutError)):
+                    logger.debug("WebUI client %s dropped connection: %s", client_address, exc)
+                    return
+                super().handle_error(request, client_address)
 
         try:
             self._server = _ReusableHTTPServer((self.host, self.port), handler_cls)

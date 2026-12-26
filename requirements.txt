@@ -1,5 +1,5 @@
-# WhatsApp Multi-Device Protocol via whatsmeow Go engine
-neonize==0.5.2
+# WhatsApp Multi-Device Protocol via whatsmeow Go engine (keep up to date to avoid 405 Client outdated)
+neonize>=0.5.2
 protobuf>=7.34.0
 
 # Google Gemini Official Python SDK

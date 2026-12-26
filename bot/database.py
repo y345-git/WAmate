@@ -478,53 +478,96 @@ class DatabaseManager:
             logger.debug("backfill_contacts_and_groups_from_messages error: %s", exc)
 
     def reconcile_stored_downloads(self, downloads_dir: Path) -> int:
-        """Scan downloads_dir and record local_path for any previously downloaded files,
-        and clean up non-attachment and expired status records so they are never queried repeatedly.
+        """Fast startup reconciliation for unlinked download files & pending attachment markers.
+
+        Avoids scanning all 10k+ files on disk or running full-table BLOB scans on every boot
+        when rows are already linked. Full BLOB cleanup remains available via `main.py --prune-db`.
         """
+        import os
+
+        t0 = time.monotonic()
         updated = 0
         with self._get_connection() as conn:
-            # 1. Reconcile existing files on disk
-            if downloads_dir.exists():
-                for p in downloads_dir.glob("*"):
-                    if p.is_file() and "_" in p.name:
-                        msg_id = p.name.split("_", 1)[0]
-                        if len(msg_id) >= 16:
-                            cur = conn.execute(
-                                "UPDATE messages SET local_path = ? WHERE id = ? AND (local_path IS NULL OR local_path = '')",
-                                (str(p), msg_id),
-                            )
-                            updated += cur.rowcount
+            # Quick indexed check: are there ANY rows with missing local_path?
+            has_unlinked = conn.execute(
+                "SELECT 1 FROM messages WHERE (local_path IS NULL OR local_path = '') LIMIT 1"
+            ).fetchone()
 
-            # 2. Mark non-attachment messages (text, contact cards, polls, locations) as non-downloadable
-            conn.execute("""
-                UPDATE messages 
-                SET local_path = '[NO_ATTACHMENT]' 
-                WHERE media_type IN ('text', 'contact', 'poll', 'location', 'link') 
-                  AND (local_path IS NULL OR local_path = '')
-            """)
+            if has_unlinked:
+                # 1. Reconcile only genuinely unlinked media rows (skips disk scan entirely when 0 unlinked!)
+                unlinked_rows = conn.execute(
+                    """
+                    SELECT id FROM messages
+                    WHERE (local_path IS NULL OR local_path = '')
+                      AND media_type NOT IN ('text', 'contact', 'poll', 'location', 'link')
+                    """
+                ).fetchall()
+                unlinked_ids = {r["id"] for r in unlinked_rows}
 
-            # 3. Mark historical WhatsApp status updates older than 24 hours as expired
-            status_cutoff = int(time.time()) - 86400
-            conn.execute("""
-                UPDATE messages 
-                SET local_path = '[STATUS_EXPIRED_24H]' 
-                WHERE chat_jid = 'status@broadcast' 
-                  AND (local_path IS NULL OR local_path = '') 
-                  AND timestamp < ?
-            """, (status_cutoff,))
+                if unlinked_ids and downloads_dir.exists():
+                    matches: list[tuple[str, str]] = []
+                    with os.scandir(downloads_dir) as it:
+                        for entry in it:
+                            if not entry.is_file(follow_symlinks=False):
+                                continue
+                            name = entry.name
+                            if "_" not in name:
+                                continue
+                            msg_id = name.split("_", 1)[0]
+                            if len(msg_id) >= 16 and msg_id in unlinked_ids:
+                                matches.append((entry.path, msg_id))
+                                unlinked_ids.discard(msg_id)
+                                if not unlinked_ids:
+                                    break
+                    if matches:
+                        conn.executemany(
+                            "UPDATE messages SET local_path = ? WHERE id = ? AND (local_path IS NULL OR local_path = '')",
+                            matches,
+                        )
+                        updated = len(matches)
 
-            # 4. Drop redundant protobuf BLOBs on non-attachments or already-processed rows
-            conn.execute("""
-                UPDATE messages
-                SET raw_message = NULL
-                WHERE raw_message IS NOT NULL
-                  AND (
-                      media_type IN ('text', 'contact', 'poll', 'location', 'link')
-                      OR (local_path IS NOT NULL AND local_path != '')
-                  )
-            """)
+                # 2. Mark non-attachment messages (text, contact cards, polls, locations) as non-downloadable
+                conn.execute(
+                    """
+                    UPDATE messages
+                    SET local_path = '[NO_ATTACHMENT]'
+                    WHERE media_type IN ('text', 'contact', 'poll', 'location', 'link')
+                      AND (local_path IS NULL OR local_path = '')
+                    """
+                )
 
-            conn.commit()
+                # 3. Mark historical WhatsApp status updates older than 24 hours as expired
+                status_cutoff = int(time.time()) - 86400
+                conn.execute(
+                    """
+                    UPDATE messages
+                    SET local_path = '[STATUS_EXPIRED_24H]'
+                    WHERE chat_jid = 'status@broadcast'
+                      AND (local_path IS NULL OR local_path = '')
+                      AND timestamp < ?
+                    """,
+                    (status_cutoff,),
+                )
+
+                # 4. Drop redundant protobuf BLOBs only on newly reconciled non-empty sets
+                if updated > 0:
+                    conn.execute(
+                        """
+                        UPDATE messages
+                        SET raw_message = NULL
+                        WHERE raw_message IS NOT NULL
+                          AND (
+                              media_type IN ('text', 'contact', 'poll', 'location', 'link')
+                              OR (local_path IS NOT NULL AND local_path != '')
+                          )
+                        """
+                    )
+
+                conn.commit()
+
+        elapsed = time.monotonic() - t0
+        if updated > 0 or elapsed >= 2.0:
+            logger.info("Startup media reconcile completed in %.2fs (%d newly linked).", elapsed, updated)
         return updated
 
     def upsert_contact(

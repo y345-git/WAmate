@@ -15,6 +15,7 @@ import segno
 from pathlib import Path
 from neonize.client import NewClient
 from neonize.events import (
+    ClientOutdatedEv,
     ConnectedEv,
     DisconnectedEv,
     ConnectFailureEv,
@@ -199,10 +200,12 @@ class WhatsAppBot:
                 live_conn = bool(getattr(cli, "is_connected", False))
                 live_login = bool(getattr(cli, "is_logged_in", False))
                 snap["is_connected"] = live_conn or snap["status"] == "connected"
-                if snap["status"] not in ("logged_out", "qr_required"):
+                if snap["status"] not in ("logged_out", "qr_required", "client_outdated"):
                     snap["is_logged_in"] = live_login or snap["status"] == "connected"
                     if live_conn and live_login:
                         snap["status"] = "connected"
+                elif snap["status"] == "client_outdated":
+                    snap["is_connected"] = False
                 else:
                     snap["is_logged_in"] = False
                     snap["is_connected"] = False
@@ -729,14 +732,56 @@ class WhatsAppBot:
                 cur_status = self._connection_state.get("status", "")
                 self._connection_state["is_connected"] = False
                 self._connection_state["last_disconnected_at"] = now_ts
-                if cur_status not in ("logged_out", "qr_required"):
+                if cur_status not in ("logged_out", "qr_required", "client_outdated"):
                     self._connection_state["status"] = "disconnected"
             logger.warning("WhatsApp connection dropped; whatsmeow will attempt auto-reconnect if session is valid.")
+
+        # 6b. Client Outdated Event (WhatsApp 405 — neonize/whatsmeow version deprecated)
+        @self.client.event(ClientOutdatedEv)
+        def on_client_outdated(client: NewClient, event: ClientOutdatedEv):
+            reason_msg = (
+                "WhatsApp rejected the connection: Client outdated (405). "
+                "Update neonize on the server ('pip install --upgrade neonize') and restart WAmate."
+            )
+            with self._wa_auth_lock:
+                next_seq = int(self._connection_state.get("logout_event_seq", 0)) + 1
+                self._connection_state.update(
+                    {
+                        "status": "client_outdated",
+                        "is_connected": False,
+                        "logged_out_reason": reason_msg,
+                        "last_error": reason_msg,
+                        "last_disconnected_at": int(time.time()),
+                        "logout_event_seq": next_seq,
+                    }
+                )
+            logger.error(reason_msg)
 
         # 7. Connect Failure Event
         @self.client.event(ConnectFailureEv)
         def on_connect_failure(client: NewClient, event: ConnectFailureEv):
             msg = str(getattr(event, "Message", "") or "Connection failure").strip()
+            reason_code = getattr(event, "Reason", 0)
+            is_outdated = "405" in msg or "outdated" in msg.lower() or str(reason_code) == "405"
+            if is_outdated:
+                outdated_msg = (
+                    f"WhatsApp rejected the connection: Client outdated (405). {msg} "
+                    "— Run 'pip install --upgrade neonize' on the server and restart WAmate."
+                ).strip()
+                with self._wa_auth_lock:
+                    next_seq = int(self._connection_state.get("logout_event_seq", 0)) + 1
+                    self._connection_state.update(
+                        {
+                            "status": "client_outdated",
+                            "is_connected": False,
+                            "logged_out_reason": outdated_msg,
+                            "last_error": outdated_msg,
+                            "last_disconnected_at": int(time.time()),
+                            "logout_event_seq": next_seq,
+                        }
+                    )
+                logger.error(outdated_msg)
+                return
             self._set_connection_state(
                 is_connected=False,
                 last_error=msg,
